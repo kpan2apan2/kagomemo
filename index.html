@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>かごメモ - 共有買い物リスト</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { -webkit-tap-highlight-color: transparent; }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen pb-24">
+  <!-- ヘッダー -->
+  <header class="sticky top-0 z-20 bg-white/95 backdrop-blur border-b border-slate-200 px-4 py-3">
+    <div class="max-w-lg mx-auto flex items-center justify-between gap-2">
+      <div>
+        <h1 class="text-lg font-bold text-emerald-700 leading-tight">🛒 かごメモ</h1>
+        <div class="flex items-center gap-2 mt-0.5">
+          <button id="roomBtn" class="text-xs bg-slate-100 hover:bg-slate-200 text-slate-700 px-2 py-0.5 rounded-full font-medium transition">
+            ルーム: <span id="roomLabel">family-home</span>
+          </button>
+          <span id="statusBadge" class="text-[11px] text-amber-600 font-medium">接続中...</span>
+        </div>
+      </div>
+      <div class="flex items-center gap-1.5">
+        <button id="shareRoomBtn" title="ルームURLをコピー" class="text-xs bg-emerald-50 hover:bg-emerald-100 text-emerald-700 px-2.5 py-1.5 rounded-lg font-medium transition">
+          招待リンク
+        </button>
+        <button id="profileBtn" title="表示名を変更" class="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-lg transition">
+          <span id="profileIcon">🙂</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-lg mx-auto px-4 pt-4 space-y-4">
+    <!-- 追加フォーム -->
+    <form id="addForm" class="bg-white rounded-2xl shadow-sm border border-slate-200 p-3 space-y-2.5">
+      <div class="flex gap-2">
+        <input
+          id="itemName"
+          type="text"
+          required
+          placeholder="例：牛乳、トイレットペーパー"
+          class="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+        />
+        <button
+          type="submit"
+          class="bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-bold px-4 py-2.5 rounded-xl text-sm transition shrink-0"
+        >
+          追加
+        </button>
+      </div>
+      <div class="flex flex-wrap gap-2">
+        <select id="itemCategory" class="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-700">
+          <option value="food">🍎 食材</option>
+          <option value="daily">🧴 日用品</option>
+          <option value="other">📦 その他</option>
+        </select>
+        <input
+          id="itemQty"
+          type="text"
+          placeholder="数量 (例: 2本)"
+          class="w-28 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
+        />
+        <input
+          id="itemMemo"
+          type="text"
+          placeholder="メモ (例: 低脂肪)"
+          class="flex-1 min-w-[120px] bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
+        />
+      </div>
+    </form>
+
+    <!-- フィルター＆一括削除 -->
+    <div class="flex items-center justify-between gap-2">
+      <div class="flex gap-1.5 overflow-x-auto pb-1">
+        <button data-filter="all" class="filter-btn text-xs px-3 py-1 rounded-full bg-emerald-600 text-white font-medium">すべて</button>
+        <button data-filter="food" class="filter-btn text-xs px-3 py-1 rounded-full bg-white border border-slate-200 text-slate-600 font-medium">食材</button>
+        <button data-filter="daily" class="filter-btn text-xs px-3 py-1 rounded-full bg-white border border-slate-200 text-slate-600 font-medium">日用品</button>
+        <button data-filter="other" class="filter-btn text-xs px-3 py-1 rounded-full bg-white border border-slate-200 text-slate-600 font-medium">その他</button>
+      </div>
+      <button id="clearDoneBtn" class="hidden text-xs text-rose-600 hover:bg-rose-50 px-2.5 py-1 rounded-lg font-medium shrink-0 transition">
+        購入済みを削除
+      </button>
+    </div>
+
+    <!-- リスト表示 -->
+    <ul id="itemList" class="space-y-2"></ul>
+    <p id="emptyMsg" class="hidden text-center text-sm text-slate-400 py-10">
+      まだリストは空です。<br />切らしたものを上から追加してください。
+    </p>
+  </main>
+
+  <!-- トースト通知 -->
+  <div id="toast" class="fixed bottom-5 left-1/2 -translate-x-1/2 bg-slate-900 text-white text-xs px-4 py-2 rounded-full shadow-lg opacity-0 pointer-events-none transition-opacity duration-200 z-50"></div>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+    import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+    import {
+      getFirestore, collection, addDoc, updateDoc, deleteDoc, doc,
+      query, where, onSnapshot, serverTimestamp
+    } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyDdkYVAcvN0a_nbBEicOdnYrXUB-KbBmZ0",
+      authDomain: "kagomemo-a2e9b.firebaseapp.com",
+      projectId: "kagomemo-a2e9b",
+      storageBucket: "kagomemo-a2e9b.firebasestorage.app",
+      messagingSenderId: "988851893423",
+      appId: "1:988851893423:web:704c655abb7007711fd05a",
+      measurementId: "G-1RRMT6WYD2"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+    const ITEMS_COLLECTION = "shopping_items";
+
+    // URLパラメータ ?room=xxx があればそれを優先
+    const params = new URLSearchParams(location.search);
+    let currentRoom = params.get("room") || localStorage.getItem("kagomemo_room") || "family-home";
+    let userName = localStorage.getItem("kagomemo_name") || "自分";
+    let userIcon = localStorage.getItem("kagomemo_icon") || "🙂";
+    let currentFilter = "all";
+    let allItems = [];
+    let unsubscribe = null;
+
+    const categoryMeta = {
+      food:  { label: "食材",   cls: "bg-orange-100 text-orange-700" },
+      daily: { label: "日用品", cls: "bg-sky-100 text-sky-700" },
+      other: { label: "その他", cls: "bg-slate-100 text-slate-600" }
+    };
+
+    const roomLabel = document.getElementById("roomLabel");
+    const statusBadge = document.getElementById("statusBadge");
+    const profileIcon = document.getElementById("profileIcon");
+    const itemList = document.getElementById("itemList");
+    const emptyMsg = document.getElementById("emptyMsg");
+    const clearDoneBtn = document.getElementById("clearDoneBtn");
+    const toastEl = document.getElementById("toast");
+
+    roomLabel.textContent = currentRoom;
+    profileIcon.textContent = userIcon;
+
+    function showToast(msg) {
+      toastEl.textContent = msg;
+      toastEl.classList.remove("opacity-0");
+      setTimeout(() => toastEl.classList.add("opacity-0"), 2200);
+    }
+
+    function subscribeRoom() {
+      if (unsubscribe) unsubscribe();
+      const q = query(collection(db, ITEMS_COLLECTION), where("roomId", "==", currentRoom));
+      unsubscribe = onSnapshot(q, (snapshot) => {
+        statusBadge.textContent = "同期中";
+        statusBadge.className = "text-[11px] text-emerald-600 font-medium";
+        allItems = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+        allItems.sort((a, b) => {
+          if (Boolean(a.done) !== Boolean(b.done)) return a.done ? 1 : -1;
+          const ta = a.createdAt?.toMillis?.() || 0;
+          const tb = b.createdAt?.toMillis?.() || 0;
+          return tb - ta;
+        });
+        render();
+      }, (err) => {
+        console.error(err);
+        statusBadge.textContent = err.code === "permission-denied" ? "権限エラー" : "接続エラー";
+        statusBadge.className = "text-[11px] text-rose-600 font-medium";
+      });
+    }
+
+    function render() {
+      const filtered = currentFilter === "all"
+        ? allItems
+        : allItems.filter(item => item.category === currentFilter);
+
+      const doneCount = allItems.filter(i => i.done).length;
+      clearDoneBtn.classList.toggle("hidden", doneCount === 0);
+      emptyMsg.classList.toggle("hidden", filtered.length > 0);
+
+      itemList.innerHTML = "";
+      for (const item of filtered) {
+        const meta = categoryMeta[item.category] || categoryMeta.other;
+        const li = document.createElement("li");
+        li.className = `flex items-start gap-3 bg-white rounded-2xl border border-slate-200 p-3 shadow-sm transition ${item.done ? "opacity-60" : ""}`;
+
+        li.innerHTML = `
+          <button class="toggle-btn mt-0.5 w-6 h-6 rounded-full border-2 flex items-center justify-center shrink-0 transition ${item.done ? "bg-emerald-600 border-emerald-600 text-white" : "border-slate-300"}">
+            ${item.done ? "✓" : ""}
+          </button>
+          <div class="flex-1 min-w-0">
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="text-xs px-2 py-0.5 rounded-full font-medium ${meta.cls}">${meta.label}</span>
+              <span class="font-medium text-sm ${item.done ? "line-through text-slate-400" : "text-slate-800"}"></span>
+              ${item.qty ? `<span class="text-xs text-slate-500 font-medium"></span>` : ""}
+            </div>
+            ${item.memo ? `<p class="text-xs text-slate-500 mt-1 break-words"></p>` : ""}
+            <p class="text-[11px] text-slate-400 mt-1"></p>
+          </div>
+          <button class="del-btn text-slate-300 hover:text-rose-500 px-1.5 py-0.5 text-lg leading-none transition" title="削除">×</button>
+        `;
+
+        const spans = li.querySelectorAll("div.flex-1 > div span");
+        spans[1].textContent = item.name || "";
+        if (item.qty && spans[2]) spans[2].textContent = `× ${item.qty}`;
+        if (item.memo) li.querySelector("div.flex-1 > p").textContent = item.memo;
+        const infoP = li.querySelectorAll("div.flex-1 > p");
+        const metaLine = infoP[infoP.length - 1];
+        metaLine.textContent = item.done && item.checkedBy
+          ? `${item.addedBy || "自分"}が追加 ・ ${item.checkedBy}が購入`
+          : `${item.addedBy || "自分"}が追加`;
+
+        li.querySelector(".toggle-btn").addEventListener("click", async () => {
+          await updateDoc(doc(db, ITEMS_COLLECTION, item.id), {
+            done: !item.done,
+            checkedBy: !item.done ? `${userIcon} ${userName}` : ""
+          });
+        });
+
+        li.querySelector(".del-btn").addEventListener("click", async () => {
+          await deleteDoc(doc(db, ITEMS_COLLECTION, item.id));
+        });
+
+        itemList.appendChild(li);
+      }
+    }
+
+    document.getElementById("addForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const nameInput = document.getElementById("itemName");
+      const qtyInput = document.getElementById("itemQty");
+      const memoInput = document.getElementById("itemMemo");
+      const catInput = document.getElementById("itemCategory");
+
+      const name = nameInput.value.trim();
+      if (!name) return;
+
+      await addDoc(collection(db, ITEMS_COLLECTION), {
+        roomId: currentRoom,
+        name,
+        category: catInput.value,
+        qty: qtyInput.value.trim(),
+        memo: memoInput.value.trim(),
+        done: false,
+        addedBy: `${userIcon} ${userName}`,
+        checkedBy: "",
+        createdAt: serverTimestamp()
+      });
+
+      nameInput.value = "";
+      qtyInput.value = "";
+      memoInput.value = "";
+      nameInput.focus();
+    });
+
+    document.querySelectorAll(".filter-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        currentFilter = btn.dataset.filter;
+        document.querySelectorAll(".filter-btn").forEach(b => {
+          const active = b.dataset.filter === currentFilter;
+          b.className = active
+            ? "filter-btn text-xs px-3 py-1 rounded-full bg-emerald-600 text-white font-medium"
+            : "filter-btn text-xs px-3 py-1 rounded-full bg-white border border-slate-200 text-slate-600 font-medium";
+        });
+        render();
+      });
+    });
+
+    clearDoneBtn.addEventListener("click", async () => {
+      const doneItems = allItems.filter(i => i.done);
+      await Promise.all(doneItems.map(i => deleteDoc(doc(db, ITEMS_COLLECTION, i.id))));
+      showToast(`${doneItems.length}件を削除しました`);
+    });
+
+    document.getElementById("roomBtn").addEventListener("click", () => {
+      const next = prompt("共有するルームIDを入力してください（半角英数字など）", currentRoom);
+      if (!next || !next.trim()) return;
+      currentRoom = next.trim();
+      localStorage.setItem("kagomemo_room", currentRoom);
+      roomLabel.textContent = currentRoom;
+      const url = new URL(location.href);
+      url.searchParams.set("room", currentRoom);
+      history.replaceState(null, "", url);
+      subscribeRoom();
+      showToast(`ルーム「${currentRoom}」に切り替えました`);
+    });
+
+    document.getElementById("shareRoomBtn").addEventListener("click", async () => {
+      const url = new URL(location.href);
+      url.searchParams.set("room", currentRoom);
+      try {
+        await navigator.clipboard.writeText(url.toString());
+        showToast("招待リンクをコピーしました");
+      } catch {
+        prompt("このURLをコピーして共有してください", url.toString());
+      }
+    });
+
+    document.getElementById("profileBtn").addEventListener("click", () => {
+      const nextName = prompt("表示名を入力してください", userName);
+      if (nextName && nextName.trim()) {
+        userName = nextName.trim();
+        localStorage.setItem("kagomemo_name", userName);
+      }
+      const nextIcon = prompt("アイコン（絵文字1文字）を入力してください", userIcon);
+      if (nextIcon && nextIcon.trim()) {
+        userIcon = nextIcon.trim();
+        localStorage.setItem("kagomemo_icon", userIcon);
+        profileIcon.textContent = userIcon;
+      }
+      showToast(`${userIcon} ${userName} に設定しました`);
+    });
+
+    // 匿名ログイン完了後に購読開始
+    onAuthStateChanged(auth, (user) => {
+      if (user) {
+        subscribeRoom();
+      } else {
+        signInAnonymously(auth).catch((err) => {
+          console.error(err);
+          statusBadge.textContent = "認証エラー";
+          statusBadge.className = "text-[11px] text-rose-600 font-medium";
+        });
+      }
+    });
+  </script>
+</body>
+</html>
